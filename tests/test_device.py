@@ -232,6 +232,31 @@ class MatcherTest(unittest.TestCase):
         self.assertTrue(telemetry(telemetry_frame))
         self.assertFalse(telemetry(voltage_frame))
 
+    def test_header_matcher_accepts_a_tuple_of_headers(self) -> None:
+        """The timestamp command has two known reply shapes across firmwares."""
+        matcher = device.header_matcher(protocol.TIMESTAMP_RESPONSE_HEADERS)
+        legacy = bytes([0x00, 0xC0, 0x80, 0x02, 0x2A, 0x00])
+        # Observed on ILUMA i PRIME firmware v135.4.3.170.
+        device_clock = bytes([0x00, 0xC0, 0x90, 0x0A, 0x00, 0x04, 0xDA, 0x07])
+        voltage = bytes([0x00, 0xC0, 0x88, 0x21, 0x00, 0x10, 0x0F])
+
+        self.assertTrue(matcher(legacy))
+        self.assertTrue(matcher(device_clock))
+        self.assertFalse(matcher(voltage))
+
+    def test_device_clock_frame_yields_no_bogus_values(self) -> None:
+        """The clock reply must not be mistaken for a day count."""
+        frame = bytes(
+            [0x00, 0xC0, 0x90, 0x0A, 0x00, 0x04, 0xDA, 0x07, 0x01, 0x01,
+             0xC6, 0x93, 0x32, 0x1F, 0x9E, 0x03]
+        )
+
+        parsed = protocol.parse_diagnosis_response(frame)
+
+        self.assertIsNone(parsed.days_used)
+        self.assertIsNone(parsed.total_smoking_count)
+        self.assertIsNone(parsed.battery_voltage)
+
     def test_state_change_detection(self) -> None:
         """Diagnosis frames are recognised as carrying state."""
         self.assertTrue(
@@ -265,7 +290,7 @@ class FrameRoutingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(events), 1)
 
     async def test_non_matching_frame_does_not_answer_a_request(self) -> None:
-        """A foreign frame is routed to events, leaving the waiter pending."""
+        """A foreign frame never satisfies a waiter expecting something else."""
         connection, events = self._connection()
         waiter: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
         connection._pending = (
@@ -276,7 +301,29 @@ class FrameRoutingTest(unittest.IsolatedAsyncioTestCase):
         connection._notification(None, bytearray([0x00, 0xC9, 0x90, 0x22, 0x01, 0x01]))
 
         self.assertFalse(waiter.done())
-        self.assertEqual(len(events), 1)
+        self.assertEqual(events, [])
+
+    async def test_unmatched_frame_during_a_request_is_not_an_event(self) -> None:
+        """A reply in an unrecognised shape must not look like a device push.
+
+        Routing it to the event handler schedules another read, which resends
+        the same command, which produces the same frame — a refresh loop.
+        """
+        connection, events = self._connection()
+        waiter: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+        connection._pending = (
+            device.header_matcher(protocol.TELEMETRY_RESPONSE_HEADER),
+            waiter,
+        )
+
+        # The device-clock reply the ILUMA i firmware sends for the timestamp
+        # command, which is not the telemetry header being awaited.
+        connection._notification(
+            None, bytearray([0x00, 0xC0, 0x90, 0x0A, 0x00, 0x04, 0xDA, 0x07])
+        )
+
+        self.assertEqual(events, [])
+        self.assertFalse(waiter.done())
 
     async def test_matching_frame_answers_the_request(self) -> None:
         """The awaited response is delivered and not leaked as an event."""

@@ -523,9 +523,22 @@ TELEMETRY_RESPONSE_HEADER = (0x90, 0x22)
 TIMESTAMP_RESPONSE_HEADER = (0x80, 0x02)
 BATTERY_VOLTAGE_RESPONSE_HEADER = (0x88, 0x21)
 
+# ILUMA i firmware (observed on v135.4.3.170) answers the timestamp command with
+# a device-clock frame under a different header: `00 c0 90 0a ...`, carrying
+# seconds since 2010-01-01 rather than a day count. It is accepted so the
+# request completes instead of timing out; no value is derived from it, because
+# `days_used` already comes from the telemetry block (tag 0x17).
+DEVICE_CLOCK_RESPONSE_HEADER = (0x90, 0x0A)
+
+TIMESTAMP_RESPONSE_HEADERS = (
+    TIMESTAMP_RESPONSE_HEADER,
+    DEVICE_CLOCK_RESPONSE_HEADER,
+)
+
 DIAGNOSIS_RESPONSE_HEADERS = (
     TELEMETRY_RESPONSE_HEADER,
     TIMESTAMP_RESPONSE_HEADER,
+    DEVICE_CLOCK_RESPONSE_HEADER,
     BATTERY_VOLTAGE_RESPONSE_HEADER,
 )
 
@@ -537,13 +550,20 @@ def diagnosis_response_header(frame: bytes) -> tuple[int, int] | None:
     return (frame[2], frame[3])
 
 
-def is_diagnosis_response(frame: bytes, header: tuple[int, int]) -> bool:
-    """Return true if a frame is the diagnosis response for `header`.
+def is_diagnosis_response(
+    frame: bytes, headers: tuple[int, int] | tuple[tuple[int, int], ...]
+) -> bool:
+    """Return true if a frame matches one of the given diagnosis headers.
 
     `parse_diagnosis_response` ignores unknown headers rather than raising, so
     it cannot double as a response matcher on its own.
     """
-    return diagnosis_response_header(frame) == header
+    actual = diagnosis_response_header(frame)
+    if actual is None:
+        return False
+    if headers and isinstance(headers[0], tuple):
+        return actual in headers
+    return actual == headers
 
 
 def parse_diagnosis_response(frame: bytes, data: DiagnosticData | None = None) -> DiagnosticData:

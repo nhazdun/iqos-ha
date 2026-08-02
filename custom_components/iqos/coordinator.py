@@ -10,6 +10,7 @@ polling is disabled, so entity unique_ids and recorder history stay untouched.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime
 import logging
 import time
@@ -50,6 +51,23 @@ from .protocol import DeviceInfo, DeviceModel, model_from_local_name
 _LOGGER = logging.getLogger(__name__)
 
 
+def model_from_entry_data(entry_data: Mapping[str, Any]) -> DeviceModel:
+    """Infer the device model from what the config entry recorded at setup."""
+    model = model_from_local_name(
+        entry_data.get(CONF_DISCOVERY_NAME) or entry_data.get(CONF_NAME)
+    )
+    if model is not DeviceModel.UNKNOWN:
+        return model
+
+    stored = entry_data.get(CONF_MODEL)
+    if stored:
+        try:
+            return DeviceModel(stored)
+        except ValueError:
+            pass
+    return DeviceModel.UNKNOWN
+
+
 class IqosCoordinator(DataUpdateCoordinator[IqosData]):
     """Maintains a live IQOS connection and publishes state to entities."""
 
@@ -78,6 +96,8 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
             name,
             on_event=self._handle_event,
             on_disconnect=self._handle_disconnect,
+            model_hint=model_from_entry_data(entry.data),
+            model_hint_name=entry.data.get(CONF_DISCOVERY_NAME),
         )
         self.last_error: str | None = None
         self.last_seen: datetime | None = None
@@ -200,21 +220,10 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
 
     def _bootstrap_snapshot(self) -> IqosData:
         """Build an empty snapshot from what the config entry already knows."""
-        entry_data = self.config_entry.data
-        model = model_from_local_name(
-            entry_data.get(CONF_DISCOVERY_NAME) or entry_data.get(CONF_NAME)
-        )
-        stored_model = entry_data.get(CONF_MODEL)
-        if model is DeviceModel.UNKNOWN and stored_model:
-            try:
-                model = DeviceModel(stored_model)
-            except ValueError:
-                model = DeviceModel.UNKNOWN
-
         return IqosData(
             address=self.address,
             name=self.client.name,
-            model=model,
+            model=model_from_entry_data(self.config_entry.data),
             rssi=None,
             device_info=DeviceInfo(),
         )

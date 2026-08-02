@@ -63,7 +63,7 @@ from .protocol import (
     STOP_VIBRATE_COMMAND,
     SYSTEM_STATUS_CHARACTERISTIC_UUID,
     TELEMETRY_RESPONSE_HEADER,
-    TIMESTAMP_RESPONSE_HEADER,
+    TIMESTAMP_RESPONSE_HEADERS,
     UNLOCK_COMMANDS,
     VibrationSettings,
     autostart_command,
@@ -224,9 +224,11 @@ class _StaticInfo:
     holder_firmware: str | None = None
 
 
-def header_matcher(header: tuple[int, int]) -> FrameMatcher:
-    """Build a matcher for a diagnosis response header."""
-    return lambda frame: is_diagnosis_response(frame, header)
+def header_matcher(
+    headers: tuple[int, int] | tuple[tuple[int, int], ...],
+) -> FrameMatcher:
+    """Build a matcher for one or more diagnosis response headers."""
+    return lambda frame: is_diagnosis_response(frame, headers)
 
 
 def parser_matcher(parser: Callable[[bytes], Any]) -> FrameMatcher:
@@ -393,8 +395,21 @@ class IqosConnection:
         pending = self._pending
         if pending is not None:
             matcher, waiter = pending
-            if not waiter.done() and (matcher is None or matcher(payload)):
-                waiter.set_result(payload)
+            if not waiter.done():
+                if matcher is None or matcher(payload):
+                    waiter.set_result(payload)
+                    return
+                # A frame arriving while a request is in flight is almost always
+                # that request's reply in a shape we do not recognise. Feeding it
+                # to the event handler would make it look like the device pushed
+                # a state change, which schedules another read, which sends the
+                # same command again — a self-sustaining loop. Drop it instead.
+                _LOGGER.debug(
+                    "IQOS %s (%s) unmatched frame while a request was in flight: %s",
+                    self._name,
+                    self._address,
+                    payload.hex(" "),
+                )
                 return
 
         self._on_event(payload)
@@ -521,11 +536,17 @@ class IqosDeviceClient:
         on_event: Callable[[bytes], None],
         on_disconnect: Callable[[], None],
         status_commands: dict[int, bytes] | None = None,
+        model_hint: DeviceModel | None = None,
+        model_hint_name: str | None = None,
     ) -> None:
         """Initialize the client."""
         self._hass = hass
         self.address = address
         self.name = name
+        # What the config entry already knows about this device, used when the
+        # advertised name does not identify the model.
+        self._model_hint = model_hint
+        self._model_hint_name = model_hint_name
         self._connection = IqosConnection(
             hass, address, name, on_event, on_disconnect
         )
@@ -598,9 +619,23 @@ class IqosDeviceClient:
             self._connection.read_device_info, DeviceInfo()
         )
         static = _StaticInfo(device_info=device_info or DeviceInfo())
-        static.model = model_from_local_name(
-            name or static.device_info.model_number or static.device_info.serial_number
-        )
+        # Try every candidate rather than `a or b or c`: the configured name is
+        # often just the MAC address, which is truthy but identifies nothing, so
+        # a single short-circuit chain never reaches the useful values. Getting
+        # this wrong leaves the model UNKNOWN, which silently disables every
+        # capability-gated read (brightness, FlexPuff, vibration, ...).
+        static.model = DeviceModel.UNKNOWN
+        for candidate in (
+            name,
+            self._model_hint_name,
+            static.device_info.model_number,
+            static.device_info.serial_number,
+        ):
+            static.model = model_from_local_name(candidate)
+            if static.model is not DeviceModel.UNKNOWN:
+                break
+        if static.model is DeviceModel.UNKNOWN and self._model_hint is not None:
+            static.model = self._model_hint
         static.product_number = await self._optional(
             lambda: self._read_product_number(ProductNumberKind.STICK)
         )
@@ -644,7 +679,7 @@ class IqosDeviceClient:
         diagnosis = DiagnosticData()
         for command, header in (
             (LOAD_TELEMETRY_COMMAND, TELEMETRY_RESPONSE_HEADER),
-            (LOAD_TIMESTAMP_COMMAND, TIMESTAMP_RESPONSE_HEADER),
+            (LOAD_TIMESTAMP_COMMAND, TIMESTAMP_RESPONSE_HEADERS),
             (LOAD_BATTERY_VOLTAGE_COMMAND, BATTERY_VOLTAGE_RESPONSE_HEADER),
         ):
             frame = await self._optional(
