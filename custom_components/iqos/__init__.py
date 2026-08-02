@@ -7,21 +7,22 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import IqosCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-# How long setup waits for a first snapshot before asking Home Assistant to
-# retry. Only ever hit on a first-time setup with the device out of range —
-# afterwards the stored snapshot is available immediately.
-FIRST_DATA_TIMEOUT = 45.0
-
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up IQOS from a config entry."""
+    """Set up IQOS from a config entry.
+
+    Setup never waits for the device. An IQOS is out of range most of the time,
+    and blocking here would leave its entities — and every history graph and
+    utility meter built on them — unbuilt until the stick happened to wake up.
+    The coordinator seeds state from the stored snapshot (or the config entry)
+    and connects in the background.
+    """
     _LOGGER.debug(
         "Setting up IQOS entry %s for address %s",
         entry.entry_id,
@@ -29,13 +30,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     coordinator = IqosCoordinator(hass, entry)
     await coordinator.async_start()
-
-    if not await coordinator.async_wait_for_first_data(FIRST_DATA_TIMEOUT):
-        await coordinator.async_stop()
-        raise ConfigEntryNotReady(
-            f"IQOS {coordinator.device_name} has not been reachable yet"
-            f" ({coordinator.last_error or 'no advertisement seen'})"
-        )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

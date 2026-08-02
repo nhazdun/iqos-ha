@@ -26,6 +26,7 @@ from homeassistant.components import bluetooth
 
 from .const import (
     CONF_DISCOVERY_NAME,
+    CONF_MODEL,
     DOMAIN,
     EVENT_DEBOUNCE,
     MIN_REFRESH_INTERVAL,
@@ -43,6 +44,7 @@ from .device import (
     IqosNotConnectedError,
     frame_suggests_state_change,
 )
+from .protocol import DeviceInfo, DeviceModel, model_from_local_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,7 +89,6 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
         self._resync = asyncio.Event()
-        self._has_data = asyncio.Event()
         self._settings_due = 0.0
 
     @property
@@ -101,16 +102,6 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
     def connected(self) -> bool:
         """Return true while the BLE link is up."""
         return self.client.connected
-
-    async def async_wait_for_first_data(self, timeout: float) -> bool:
-        """Wait until a snapshot exists so platforms can build their entities."""
-        if self.data is not None:
-            return True
-        try:
-            await asyncio.wait_for(self._has_data.wait(), timeout=timeout)
-        except TimeoutError:
-            return False
-        return True
 
     # ------------------------------------------------------------- lifecycle
 
@@ -147,32 +138,67 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
         await self._async_persist()
 
     async def _async_restore(self) -> None:
-        """Load the last known snapshot so entities exist before the first read.
+        """Seed state so entities always exist, even with the device asleep.
 
-        Without this, a cold start while the stick is out of range would leave
-        every switch/select/button unbuilt and every sensor `unknown`.
+        An IQOS is unreachable most of the time. Gating setup on a successful
+        read would leave every entity unbuilt — and therefore every history
+        graph and utility meter orphaned — until the stick happens to wake up.
+        The stored snapshot is used when there is one; otherwise a bootstrap
+        snapshot is built from the config entry so the right model-gated
+        entities are still created.
         """
+        restored: IqosData | None = None
         try:
             payload = await self._store.async_load()
         except Exception as err:  # noqa: BLE001 - a bad store must not block setup
             _LOGGER.debug("Could not restore IQOS snapshot for %s: %s", self.address, err)
-            return
-        if not payload:
-            return
-        try:
-            restored = IqosData.from_dict(payload)
-        except Exception as err:  # noqa: BLE001 - ignore an unreadable snapshot
-            _LOGGER.debug("Ignoring unreadable IQOS snapshot for %s: %s", self.address, err)
-            return
+            payload = None
+
+        if payload:
+            try:
+                restored = IqosData.from_dict(payload)
+            except Exception as err:  # noqa: BLE001 - ignore an unreadable snapshot
+                _LOGGER.debug(
+                    "Ignoring unreadable IQOS snapshot for %s: %s", self.address, err
+                )
+
+        if restored is None:
+            restored = self._bootstrap_snapshot()
+            _LOGGER.debug(
+                "No stored IQOS snapshot for %s; bootstrapping as model=%s",
+                self.address,
+                restored.model,
+            )
+        else:
+            _LOGGER.debug(
+                "Restored IQOS snapshot for %s: battery=%s puffs=%s",
+                self.address,
+                restored.battery_level,
+                restored.total_smoking_count,
+            )
 
         restored.connected = False
         self.async_set_updated_data(restored)
-        self._has_data.set()
-        _LOGGER.debug(
-            "Restored IQOS snapshot for %s: battery=%s puffs=%s",
-            self.address,
-            restored.battery_level,
-            restored.total_smoking_count,
+
+    def _bootstrap_snapshot(self) -> IqosData:
+        """Build an empty snapshot from what the config entry already knows."""
+        entry_data = self.config_entry.data
+        model = model_from_local_name(
+            entry_data.get(CONF_DISCOVERY_NAME) or entry_data.get(CONF_NAME)
+        )
+        stored_model = entry_data.get(CONF_MODEL)
+        if model is DeviceModel.UNKNOWN and stored_model:
+            try:
+                model = DeviceModel(stored_model)
+            except ValueError:
+                model = DeviceModel.UNKNOWN
+
+        return IqosData(
+            address=self.address,
+            name=self.client.name,
+            model=model,
+            rssi=None,
+            device_info=DeviceInfo(),
         )
 
     async def _async_persist(self) -> None:
@@ -309,7 +335,6 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
         self.last_error = None
         self.last_seen = dt_util.utcnow()
         self.async_set_updated_data(merged)
-        self._has_data.set()
         _LOGGER.debug(
             "IQOS %s updated: battery=%s puffs=%s rssi=%s",
             self.address,
