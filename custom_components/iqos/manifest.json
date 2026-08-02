@@ -15,8 +15,8 @@
   "dependencies": ["bluetooth"],
   "documentation": "https://github.com/ugd/iqos-ha",
   "integration_type": "device",
-  "iot_class": "local_polling",
+  "iot_class": "local_push",
   "issue_tracker": "https://github.com/ugd/iqos-ha/issues",
   "requirements": ["bleak-retry-connector>=3.9.0"],
-  "version": "0.1.11"
+  "version": "0.2.0"
 }

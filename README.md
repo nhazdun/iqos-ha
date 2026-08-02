@@ -150,11 +150,36 @@ Older IQOS models with a dedicated Bluetooth button can use that button instead:
 press the Bluetooth button for about 3 seconds until the Bluetooth status light
 blinks, then start the Home Assistant add flow.
 
+## How updates arrive
+
+The integration is push driven. It keeps one BLE connection open to the device —
+the same approach the official IQOS mobile app takes — and:
+
+- subscribes to the SCP control characteristic **and** the device's system-status
+  channel, so state changes are pushed instead of polled;
+- re-reads telemetry immediately when the device pushes a frame, and otherwise
+  every 30 seconds over the already-open connection;
+- reconnects with exponential backoff, waking instantly when Home Assistant sees
+  a Bluetooth advertisement from the device.
+
+Because the connection is only opened while the device is actually advertising,
+no Bluetooth proxy connection slot is held while the IQOS is asleep or away.
+
+Immutable facts (model, serial, firmware, product numbers) are read once per
+connection rather than on every cycle, and the discovered toggle-status checksum
+is cached, so a refresh costs a handful of round trips instead of ~25.
+
 ## Notes
 
-This integration opens short BLE connections for updates and commands. If a
-device is asleep, out of range, or no connectable Bluetooth proxy can reach it,
-its entities will become unavailable until Home Assistant can reach it again.
+A single IQOS normally accepts one BLE connection at a time. While Home
+Assistant holds the connection, the official mobile app may not be able to
+connect, and vice versa.
+
+The last known state is stored and restored across restarts, and a partial read
+never overwrites a good value with `unknown`. This keeps recorder history,
+long-term statistics, and utility meters fed by these sensors continuous even
+when the device drops out for a while. Entities only go unavailable after the
+device has been unreachable for 12 hours.
 
 The device protocol source of truth is the GPL-3.0
 [`hauntedfail/iqos`](https://github.com/hauntedfail/iqos) Rust crate. It owns
