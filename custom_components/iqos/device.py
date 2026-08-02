@@ -539,6 +539,10 @@ class IqosDeviceClient:
             }
         )
         self._static: _StaticInfo | None = None
+        # Subtypes whose checksum discovery already failed on this connection.
+        # Some firmwares answer none of the candidates; retrying all 16 on every
+        # settings refresh would stall telemetry for seconds at a time.
+        self._toggle_discovery_failed: set[int] = set()
 
     @property
     def connected(self) -> bool:
@@ -561,6 +565,7 @@ class IqosDeviceClient:
     async def async_disconnect(self) -> None:
         """Close the persistent connection."""
         self._static = None
+        self._toggle_discovery_failed.clear()
         await self._connection.disconnect()
 
     def observed_name_and_rssi(self) -> tuple[str, int | None]:
@@ -861,6 +866,11 @@ class IqosDeviceClient:
         except Exception:  # noqa: BLE001 - fall through to discovery
             pass
 
+        if subtype in self._toggle_discovery_failed:
+            raise IqosConnectionError(
+                f"IQOS toggle subtype {subtype} is unsupported on this connection"
+            )
+
         for checksum in STATUS_CHECKSUM_CANDIDATES:
             candidate = toggle_status_command(subtype, checksum)
             try:
@@ -879,6 +889,12 @@ class IqosDeviceClient:
             )
             return frame
 
+        self._toggle_discovery_failed.add(subtype)
+        _LOGGER.debug(
+            "No IQOS toggle checksum answered for subtype %s; "
+            "not retrying until the next connection",
+            subtype,
+        )
         raise IqosConnectionError(f"unable to read IQOS toggle subtype {subtype}")
 
     async def _read_vibration_settings(self, model: DeviceModel) -> VibrationSettings:
