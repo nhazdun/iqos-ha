@@ -17,6 +17,19 @@ IQOS_CORE_SERVICE_UUID = "daebb240-b041-11e4-9e45-0002a5d5c51b"
 BATTERY_CHARACTERISTIC_UUID = "f8a54120-b041-11e4-9be7-0002a5d5c51b"
 SCP_CONTROL_CHARACTERISTIC_UUID = "e16c6e20-b041-11e4-a4c3-0002a5d5c51b"
 
+# The official Android SDK (com.pmi.iqossdk.connection.ble) subscribes to this
+# characteristic alongside the SCP control one and routes its frames through a
+# dedicated "system status" handler. It is the device's own asynchronous push
+# channel: the stick reports state changes here without being polled.
+SYSTEM_STATUS_CHARACTERISTIC_UUID = "ecdfa4c0-b041-11e4-8b67-0002a5d5c51b"
+
+# Remaining characteristics on the IQOS core service, kept for reference.
+SCP_AUX_CHARACTERISTIC_UUIDS = (
+    "fe272aa0-b041-11e4-87cb-0002a5d5c51b",
+    "04941060-b042-11e4-8bf6-0002a5d5c51b",
+    "15c32c40-b042-11e4-a643-0002a5d5c51b",
+)
+
 MODEL_NUMBER_CHARACTERISTIC_UUID = "00002a24-0000-1000-8000-00805f9b34fb"
 SERIAL_NUMBER_CHARACTERISTIC_UUID = "00002a25-0000-1000-8000-00805f9b34fb"
 SOFTWARE_REVISION_CHARACTERISTIC_UUID = "00002a28-0000-1000-8000-00805f9b34fb"
@@ -504,6 +517,33 @@ def parse_product_number(frame: bytes, kind: ProductNumberKind) -> str:
         payload = frame[len(prefix) :]
 
     return "".join(chr(byte) if 32 <= byte <= 126 else "." for byte in payload)
+
+
+TELEMETRY_RESPONSE_HEADER = (0x90, 0x22)
+TIMESTAMP_RESPONSE_HEADER = (0x80, 0x02)
+BATTERY_VOLTAGE_RESPONSE_HEADER = (0x88, 0x21)
+
+DIAGNOSIS_RESPONSE_HEADERS = (
+    TELEMETRY_RESPONSE_HEADER,
+    TIMESTAMP_RESPONSE_HEADER,
+    BATTERY_VOLTAGE_RESPONSE_HEADER,
+)
+
+
+def diagnosis_response_header(frame: bytes) -> tuple[int, int] | None:
+    """Return the (opcode, register) header pair of a diagnosis frame."""
+    if len(frame) < 4:
+        return None
+    return (frame[2], frame[3])
+
+
+def is_diagnosis_response(frame: bytes, header: tuple[int, int]) -> bool:
+    """Return true if a frame is the diagnosis response for `header`.
+
+    `parse_diagnosis_response` ignores unknown headers rather than raising, so
+    it cannot double as a response matcher on its own.
+    """
+    return diagnosis_response_header(frame) == header
 
 
 def parse_diagnosis_response(frame: bytes, data: DiagnosticData | None = None) -> DiagnosticData:
