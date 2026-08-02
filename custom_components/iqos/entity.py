@@ -31,8 +31,13 @@ class IqosEntity(CoordinatorEntity[IqosCoordinator]):
         would punch holes in recorder history and feed `unknown` into anything
         derived from these sensors, so the last snapshot is kept for a grace
         period instead.
+
+        Availability also requires the device to have answered at least once.
+        Seeing an advertisement proves the stick is nearby, not that any value
+        has been read — going available on that alone would publish `unknown`
+        for the seconds before the first read lands, resetting utility meters.
         """
-        if self.coordinator.data is None:
+        if self.coordinator.data is None or not self.coordinator.has_device_data:
             return False
         if self.coordinator.connected:
             return True

@@ -25,6 +25,11 @@ ATTR_ADDRESS = "address"
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.snapshots"
 
+# Snapshots are written through a delayed save so a 30s telemetry cadence does
+# not mean a disk write every 30s. Home Assistant flushes pending delayed saves
+# on shutdown, so nothing is lost on a clean stop.
+SNAPSHOT_SAVE_DELAY = 60.0
+
 # Safety-net only. The integration is push driven: telemetry is refreshed over an
 # already-open connection and unsolicited device notifications trigger an
 # immediate re-read, so this interval never gates how fresh the data is.

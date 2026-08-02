@@ -33,6 +33,7 @@ from .const import (
     RECONNECT_BACKOFF_MAX,
     RECONNECT_BACKOFF_MIN,
     SETTINGS_INTERVAL,
+    SNAPSHOT_SAVE_DELAY,
     STORAGE_KEY,
     STORAGE_VERSION,
     TELEMETRY_INTERVAL,
@@ -80,6 +81,10 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
         )
         self.last_error: str | None = None
         self.last_seen: datetime | None = None
+        # False until the device itself has answered at least once. A bootstrap
+        # snapshot carries no readings, so publishing it as available would emit
+        # `unknown` — which resets utility meters fed by these sensors.
+        self._has_device_data = False
 
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{STORAGE_KEY}.{entry.entry_id}"
@@ -102,6 +107,11 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
     def connected(self) -> bool:
         """Return true while the BLE link is up."""
         return self.client.connected
+
+    @property
+    def has_device_data(self) -> bool:
+        """Return true once real readings exist, restored or freshly read."""
+        return self._has_device_data
 
     # ------------------------------------------------------------- lifecycle
 
@@ -155,12 +165,19 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
             payload = None
 
         if payload:
+            snapshot = payload.get("snapshot", payload)
             try:
-                restored = IqosData.from_dict(payload)
+                restored = IqosData.from_dict(snapshot)
             except Exception as err:  # noqa: BLE001 - ignore an unreadable snapshot
                 _LOGGER.debug(
                     "Ignoring unreadable IQOS snapshot for %s: %s", self.address, err
                 )
+            else:
+                # Restoring last_seen keeps entities available across a restart
+                # instead of dropping to `unavailable` until the stick is next
+                # heard from, which would punch a hole in recorder history.
+                self.last_seen = dt_util.parse_datetime(payload.get("last_seen") or "")
+                self._has_device_data = True
 
         if restored is None:
             restored = self._bootstrap_snapshot()
@@ -171,10 +188,11 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
             )
         else:
             _LOGGER.debug(
-                "Restored IQOS snapshot for %s: battery=%s puffs=%s",
+                "Restored IQOS snapshot for %s: battery=%s puffs=%s last_seen=%s",
                 self.address,
                 restored.battery_level,
                 restored.total_smoking_count,
+                self.last_seen,
             )
 
         restored.connected = False
@@ -201,12 +219,20 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
             device_info=DeviceInfo(),
         )
 
+    @callback
+    def _snapshot_payload(self) -> dict[str, Any]:
+        """Return the payload written to the snapshot store."""
+        return {
+            "snapshot": self.data.to_dict() if self.data else None,
+            "last_seen": self.last_seen.isoformat() if self.last_seen else None,
+        }
+
     async def _async_persist(self) -> None:
-        """Persist the current snapshot."""
-        if self.data is None:
+        """Persist the current snapshot immediately."""
+        if self.data is None or not self._has_device_data:
             return
         try:
-            await self._store.async_save(self.data.to_dict())
+            await self._store.async_save(self._snapshot_payload())
         except Exception as err:  # noqa: BLE001 - persistence is best effort
             _LOGGER.debug("Could not persist IQOS snapshot for %s: %s", self.address, err)
 
@@ -334,7 +360,9 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
         merged = self.data.merged_with(data) if self.data else data
         self.last_error = None
         self.last_seen = dt_util.utcnow()
+        self._has_device_data = True
         self.async_set_updated_data(merged)
+        self._store.async_delay_save(self._snapshot_payload, SNAPSHOT_SAVE_DELAY)
         _LOGGER.debug(
             "IQOS %s updated: battery=%s puffs=%s rssi=%s",
             self.address,
