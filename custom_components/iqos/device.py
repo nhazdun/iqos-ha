@@ -575,6 +575,16 @@ class IqosDeviceClient:
         """Return the currently known toggle-status commands."""
         return dict(self._status_commands)
 
+    def set_model_hint(self, model: DeviceModel) -> None:
+        """Record the best known model, e.g. from a restored snapshot.
+
+        Not every IQOS advertises a name that identifies it — this one reports
+        its MAC address and a model number of `M0021` — so the persisted
+        snapshot can be the only reliable record of which model this is.
+        """
+        if model is not DeviceModel.UNKNOWN:
+            self._model_hint = model
+
     def ble_device(self) -> Any | None:
         """Return the currently reachable connectable BLE device."""
         return self._connection.ble_device()

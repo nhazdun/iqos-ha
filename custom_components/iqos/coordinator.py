@@ -216,6 +216,7 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
             )
 
         restored.connected = False
+        self.client.set_model_hint(restored.model)
         self.async_set_updated_data(restored)
 
     def _bootstrap_snapshot(self) -> IqosData:
@@ -302,6 +303,11 @@ class IqosCoordinator(DataUpdateCoordinator[IqosData]):
     async def _refresh(self) -> None:
         """Read telemetry, and settings when they are due."""
         data = await self.client.async_read_telemetry()
+        if data.model is DeviceModel.UNKNOWN and self.data is not None:
+            # Every settings read is gated on the model, and this read happens
+            # before the merge that would restore it. Without this, a device
+            # that does not advertise its model never gets its settings read.
+            data.model = self.data.model
         now = time.monotonic()
         if now >= self._settings_due:
             await self.client.async_read_settings(data)
